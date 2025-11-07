@@ -273,4 +273,113 @@ class GmailClient:
     def mark_as_read(self, message_id: str) -> bool:
         """Mark a message as read by removing UNREAD label."""
         return self.remove_labels(message_id, ['UNREAD'])
+    
+    def get_profile(self) -> Dict[str, Any]:
+        """
+        Get the user's Gmail profile information.
+        
+        Returns:
+            Dictionary with email address and other profile info
+        """
+        try:
+            profile = self.service.users().getProfile(userId='me').execute()
+            logger.info(f"Retrieved profile for {profile.get('emailAddress')}")
+            return profile
+        except HttpError as error:
+            logger.error(f"Failed to fetch profile: {error}")
+            return {}
+    
+    def create_draft(
+        self,
+        message_id: str,
+        draft_body: str,
+        subject: Optional[str] = None
+    ) -> Optional[str]:
+        """
+        Create a draft reply to a message.
+        
+        Args:
+            message_id: Gmail message ID to reply to
+            draft_body: Body text for the draft
+            subject: Optional subject line (defaults to Re: original subject)
+            
+        Returns:
+            Draft ID if successful, None otherwise
+        """
+        try:
+            # Get original message to extract thread and references
+            original = self.service.users().messages().get(
+                userId='me',
+                id=message_id,
+                format='full'
+            ).execute()
+            
+            thread_id = original.get('threadId')
+            headers = {
+                h['name'].lower(): h['value']
+                for h in original['payload'].get('headers', [])
+            }
+            
+            # Build reply
+            to = headers.get('from', '')
+            original_subject = headers.get('subject', '')
+            reply_subject = subject or f"Re: {original_subject}"
+            
+            # Create RFC 2822 message
+            from email.mime.text import MIMEText
+            message = MIMEText(draft_body)
+            message['to'] = to
+            message['subject'] = reply_subject
+            if thread_id:
+                message['In-Reply-To'] = headers.get('message-id', '')
+                message['References'] = headers.get('message-id', '')
+            
+            # Encode message
+            import base64
+            raw_message = base64.urlsafe_b64encode(message.as_bytes()).decode('utf-8')
+            
+            # Create draft
+            draft = {
+                'message': {
+                    'raw': raw_message,
+                    'threadId': thread_id
+                }
+            }
+            
+            result = self.service.users().drafts().create(
+                userId='me',
+                body=draft
+            ).execute()
+            
+            draft_id = result['id']
+            logger.info(f"Created draft {draft_id} for message {message_id}")
+            return draft_id
+            
+        except HttpError as error:
+            logger.error(f"Failed to create draft: {error}")
+            return None
+    
+    def list_drafts(self, max_results: int = 10) -> List[Dict[str, Any]]:
+        """
+        List existing drafts.
+        
+        Args:
+            max_results: Maximum number of drafts to return
+            
+        Returns:
+            List of draft objects
+        """
+        try:
+            results = self.service.users().drafts().list(
+                userId='me',
+                maxResults=max_results
+            ).execute()
+            
+            drafts = results.get('drafts', [])
+            logger.info(f"Found {len(drafts)} drafts")
+            return drafts
+            
+        except HttpError as error:
+            logger.error(f"Failed to list drafts: {error}")
+            return []
 

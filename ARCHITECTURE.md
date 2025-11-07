@@ -286,7 +286,7 @@ class CustomLLMClient:
 ### Optimization Strategies
 1. **Batch Processing**: Process multiple emails in one run
 2. **Label Caching**: Reduce API calls for label operations
-3. **Smaller Models**: Use faster LLM models (llama2:7b)
+3. **Smaller Models**: Use faster LLM models (llama2:7b instead of deepseek-r1:14b)
 4. **Query Filtering**: Only fetch unread/relevant emails
 
 ## Error Handling

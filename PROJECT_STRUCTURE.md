@@ -262,7 +262,7 @@ python main.py process --dry-run -n 5
 
 ### Occasional Tasks
 - Refresh OAuth token (automatic, but watch for expiration)
-- Update Ollama models: `ollama pull llama2`
+- Update Ollama models: `ollama pull deepseek-r1:14b`
 - Review and adjust categories/tags
 - Update Gmail API scopes if needed
 

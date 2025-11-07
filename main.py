@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Main entry point for the Gmail AI Assistant."""
+"""Main entry point for the Gmail Draft Generator."""
 
 import argparse
 import json
@@ -32,14 +32,13 @@ def check_credentials() -> bool:
         print("2. Create a new project or select an existing one")
         print("3. Enable the Gmail API")
         print("4. Create OAuth 2.0 credentials (Desktop app)")
-        print("5. Download the credentials and save as 'credentials.json' in this directory")
-        print("\nFor detailed instructions, see the README.md file.\n")
+        print("5. Download the credentials and save as 'credentials.json' in this directory\n")
         return False
     return True
 
 
-def cmd_process(args) -> int:
-    """Process emails command."""
+def cmd_generate_drafts(args) -> int:
+    """Generate draft responses for emails."""
     logger = logging.getLogger(__name__)
     
     if not check_credentials():
@@ -48,61 +47,66 @@ def cmd_process(args) -> int:
     try:
         processor = EmailProcessor()
         
-        logger.info("Starting email processing...")
-        results = processor.process_batch(
+        prompt = args.prompt
+        logger.info(f"Generating drafts with prompt: {prompt}")
+        
+        results = processor.batch_generate_drafts(
             max_emails=args.max_emails,
+            prompt=prompt,
             unread_only=args.unread_only,
-            apply_labels=not args.dry_run,
-            mark_read=args.mark_read
+            apply_labels=not args.no_labels,
+            query=args.query
         )
         
         if not results:
             print("No emails to process.")
             return 0
         
-        # Generate and display summary
-        summary = processor.get_processing_summary(results)
-        
+        # Display summary
         print("\n" + "="*80)
-        print("PROCESSING SUMMARY")
+        print("DRAFT GENERATION SUMMARY")
         print("="*80)
-        print(f"Total Processed: {summary['total_processed']}")
-        print(f"Successful: {summary['successful']}")
-        print(f"Errors: {summary['errors']}")
         
-        if summary['categories']:
-            print("\nCategories:")
-            for category, count in sorted(summary['categories'].items()):
-                print(f"  - {category}: {count}")
+        successful = [r for r in results if r.get('draft_created')]
+        failed = [r for r in results if 'error' in r or not r.get('draft_created')]
         
-        if summary['priorities']:
-            print("\nPriorities:")
-            for priority, count in sorted(summary['priorities'].items()):
-                print(f"  - {priority}: {count}")
+        print(f"Total Processed: {len(results)}")
+        print(f"Drafts Created: {len(successful)}")
+        print(f"Failed: {len(failed)}")
         
-        if summary['top_tags']:
-            print("\nTop Tags:")
-            for tag, count in summary['top_tags'][:10]:
-                print(f"  - {tag}: {count}")
+        if successful:
+            print("\n✅ Drafts created for:")
+            for r in successful[:10]:
+                print(f"  - {r['subject'][:60]}")
+                if r.get('labels_applied'):
+                    print(f"    Labels: {', '.join(r['labels_applied'])}")
+            if len(successful) > 10:
+                print(f"  ... and {len(successful) - 10} more")
+        
+        if failed:
+            print("\n❌ Failed:")
+            for r in failed[:5]:
+                print(f"  - {r.get('subject', r.get('email_id', 'Unknown'))}")
+                if 'error' in r:
+                    print(f"    Error: {r['error']}")
         
         print("="*80 + "\n")
         
-        # Save detailed results if requested
+        # Save results if requested
         if args.output:
-            output_path = Path(args.output)
-            with open(output_path, 'w') as f:
+            with open(args.output, 'w') as f:
                 json.dump(results, f, indent=2)
-            print(f"Detailed results saved to: {output_path}")
+            print(f"Results saved to: {args.output}\n")
         
         return 0
         
     except Exception as e:
-        logger.error(f"Failed to process emails: {e}", exc_info=True)
+        logger.error(f"Failed to generate drafts: {e}", exc_info=True)
         return 1
 
 
 def cmd_preview(args) -> int:
-    """Preview email analysis command."""
+    """Preview draft generation without creating drafts."""
     logger = logging.getLogger(__name__)
     
     if not check_credentials():
@@ -112,30 +116,82 @@ def cmd_preview(args) -> int:
         gmail = GmailClient()
         processor = EmailProcessor(gmail_client=gmail)
         
-        # Fetch messages
         messages = gmail.get_messages(
             max_results=args.count,
-            unread_only=args.unread_only
+            unread_only=args.unread_only,
+            query=args.query
         )
         
         if not messages:
             print("No messages found to preview.")
             return 0
         
-        print(f"\nPreviewing {len(messages)} email(s)...\n")
+        prompt = args.prompt
+        print(f"\nPreviewing {len(messages)} email(s) with prompt: '{prompt}'\n")
         
         for message in messages:
-            processor.preview_email_analysis(message)
+            processor.preview_draft(message, prompt, context=args.context)
         
         return 0
         
     except Exception as e:
-        logger.error(f"Failed to preview emails: {e}", exc_info=True)
+        logger.error(f"Failed to preview drafts: {e}", exc_info=True)
+        return 1
+
+
+def cmd_apply_labels(args) -> int:
+    """Apply labels to emails based on LLM suggestions."""
+    logger = logging.getLogger(__name__)
+    
+    if not check_credentials():
+        return 1
+    
+    try:
+        gmail = GmailClient()
+        processor = EmailProcessor(gmail_client=gmail)
+        
+        messages = gmail.get_messages(
+            max_results=args.max_emails,
+            unread_only=args.unread_only,
+            query=args.query
+        )
+        
+        if not messages:
+            print("No messages to label.")
+            return 0
+        
+        print(f"\nApplying labels to {len(messages)} email(s)...")
+        
+        results = processor.apply_labels_to_emails(
+            messages,
+            custom_rules=args.rules
+        )
+        
+        successful = [r for r in results if r.get('success')]
+        
+        print("\n" + "="*80)
+        print("LABEL APPLICATION SUMMARY")
+        print("="*80)
+        print(f"Total Processed: {len(results)}")
+        print(f"Successfully Labeled: {len(successful)}")
+        
+        if successful:
+            print("\n✅ Labels applied:")
+            for r in successful[:20]:
+                print(f"  - {r['subject'][:60]}")
+                print(f"    Labels: {', '.join(r['labels_applied'])}")
+        
+        print("="*80 + "\n")
+        
+        return 0
+        
+    except Exception as e:
+        logger.error(f"Failed to apply labels: {e}", exc_info=True)
         return 1
 
 
 def cmd_test_llm(args) -> int:
-    """Test LLM connection command."""
+    """Test LLM connection."""
     logger = logging.getLogger(__name__)
     
     try:
@@ -145,31 +201,27 @@ def cmd_test_llm(args) -> int:
         llm = LLMClient()
         
         if llm.check_availability():
-            print("✅ LLM service is available and working!")
+            print("✅ LLM service is available!")
             
-            # Test analysis
-            if args.test_analysis:
-                print("\nTesting email analysis...")
+            if args.test_generation:
+                print("\nTesting draft generation...")
                 test_email = {
-                    'subject': 'Your monthly invoice is ready',
-                    'from': 'billing@example.com',
-                    'to': 'user@example.com',
-                    'body': 'Your invoice for this month is now available. Please review and process payment.',
-                    'snippet': 'Your invoice for this month is now available...'
+                    'subject': 'Meeting request for next week',
+                    'from': 'colleague@example.com',
+                    'to': 'you@example.com',
+                    'body': 'Hi! Can we schedule a meeting next week to discuss the project?',
+                    'snippet': 'Can we schedule a meeting next week...'
                 }
                 
-                analysis = llm.analyze_email(test_email)
-                print("\nTest Analysis Results:")
-                print(json.dumps(analysis, indent=2))
+                result = llm.generate_draft(test_email, "Accept the meeting politely")
+                print("\nTest Draft:")
+                print(json.dumps(result, indent=2))
             
             return 0
         else:
             print("❌ LLM service is not available.")
-            print("\nTroubleshooting:")
-            print("1. Make sure Ollama is installed and running")
-            print("2. Check that the Ollama service is accessible at the configured host")
-            print(f"3. Verify the model '{settings.ollama_model}' is installed")
-            print(f"   Run: ollama pull {settings.ollama_model}")
+            print(f"\nMake sure Ollama is running and model '{settings.ollama_model}' is available.")
+            print(f"Run: ollama pull {settings.ollama_model}")
             return 1
             
     except Exception as e:
@@ -179,7 +231,7 @@ def cmd_test_llm(args) -> int:
 
 
 def cmd_labels(args) -> int:
-    """List Gmail labels command."""
+    """List Gmail labels."""
     logger = logging.getLogger(__name__)
     
     if not check_credentials():
@@ -191,37 +243,11 @@ def cmd_labels(args) -> int:
         
         print(f"\nFound {len(labels)} label(s):\n")
         
-        # Group labels by prefix
-        ai_labels = []
-        system_labels = []
-        user_labels = []
-        
         for name, label_id in sorted(labels.items()):
-            if name.startswith('AI/'):
-                ai_labels.append((name, label_id))
-            elif name.upper() == name and '_' not in name:
-                system_labels.append((name, label_id))
-            else:
-                user_labels.append((name, label_id))
+            if args.show_all or not (name.upper() == name and name in ['INBOX', 'SPAM', 'TRASH', 'UNREAD', 'STARRED', 'IMPORTANT', 'SENT', 'DRAFT', 'CATEGORY_PERSONAL', 'CATEGORY_SOCIAL', 'CATEGORY_PROMOTIONS', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS']):
+                print(f"  {name}")
         
-        if ai_labels:
-            print("AI-Generated Labels:")
-            for name, label_id in ai_labels:
-                print(f"  {name} ({label_id})")
-            print()
-        
-        if user_labels:
-            print("User Labels:")
-            for name, label_id in user_labels:
-                print(f"  {name} ({label_id})")
-            print()
-        
-        if args.show_system and system_labels:
-            print("System Labels:")
-            for name, label_id in system_labels:
-                print(f"  {name} ({label_id})")
-            print()
-        
+        print()
         return 0
         
     except Exception as e:
@@ -229,10 +255,40 @@ def cmd_labels(args) -> int:
         return 1
 
 
+def cmd_whoami(args) -> int:
+    """Show current authenticated Gmail account."""
+    logger = logging.getLogger(__name__)
+    
+    if not check_credentials():
+        return 1
+    
+    try:
+        gmail = GmailClient()
+        profile = gmail.get_profile()
+        
+        if not profile:
+            print("❌ Failed to retrieve account information")
+            return 1
+        
+        print("\n" + "="*60)
+        print("Current Gmail Account")
+        print("="*60)
+        print(f"Email Address: {profile.get('emailAddress', 'Unknown')}")
+        print(f"Total Messages: {profile.get('messagesTotal', 'N/A')}")
+        print(f"Total Threads: {profile.get('threadsTotal', 'N/A')}")
+        print("="*60 + "\n")
+        
+        return 0
+        
+    except Exception as e:
+        logger.error(f"Failed to get account info: {e}", exc_info=True)
+        return 1
+
+
 def main() -> int:
     """Main entry point."""
     parser = argparse.ArgumentParser(
-        description='Gmail AI Assistant - Organize and tag emails using local LLM'
+        description='Gmail Draft Generator - Auto-generate email drafts using local LLM'
     )
     parser.add_argument(
         '-v', '--verbose',
@@ -242,49 +298,56 @@ def main() -> int:
     
     subparsers = parser.add_subparsers(dest='command', help='Available commands')
     
-    # Process command
-    process_parser = subparsers.add_parser(
-        'process',
-        help='Process and organize emails'
+    # Generate drafts command
+    generate_parser = subparsers.add_parser(
+        'generate',
+        help='Generate draft responses for emails'
     )
-    process_parser.add_argument(
+    generate_parser.add_argument(
+        'prompt',
+        help='Prompt for how to respond (e.g., "Reply professionally and decline")'
+    )
+    generate_parser.add_argument(
         '-n', '--max-emails',
         type=int,
-        default=settings.max_emails_per_run,
-        help=f'Maximum number of emails to process (default: {settings.max_emails_per_run})'
+        default=10,
+        help='Maximum number of emails to process (default: 10)'
     )
-    process_parser.add_argument(
+    generate_parser.add_argument(
         '--all',
         dest='unread_only',
         action='store_false',
         help='Process all emails, not just unread'
     )
-    process_parser.add_argument(
-        '--dry-run',
+    generate_parser.add_argument(
+        '--no-labels',
         action='store_true',
-        help='Analyze emails without applying labels'
+        help='Do not apply labels to emails'
     )
-    process_parser.add_argument(
-        '--mark-read',
-        action='store_true',
-        help='Mark emails as read after processing'
+    generate_parser.add_argument(
+        '-q', '--query',
+        help='Additional Gmail search query (e.g., "from:someone@example.com")'
     )
-    process_parser.add_argument(
+    generate_parser.add_argument(
         '-o', '--output',
-        help='Save detailed results to JSON file'
+        help='Save results to JSON file'
     )
-    process_parser.set_defaults(func=cmd_process)
+    generate_parser.set_defaults(func=cmd_generate_drafts)
     
     # Preview command
     preview_parser = subparsers.add_parser(
         'preview',
-        help='Preview email analysis without making changes'
+        help='Preview draft generation without creating drafts'
+    )
+    preview_parser.add_argument(
+        'prompt',
+        help='Prompt for how to respond'
     )
     preview_parser.add_argument(
         '-n', '--count',
         type=int,
-        default=5,
-        help='Number of emails to preview (default: 5)'
+        default=3,
+        help='Number of emails to preview (default: 3)'
     )
     preview_parser.add_argument(
         '--all',
@@ -292,31 +355,73 @@ def main() -> int:
         action='store_false',
         help='Preview all emails, not just unread'
     )
+    preview_parser.add_argument(
+        '-q', '--query',
+        help='Gmail search query'
+    )
+    preview_parser.add_argument(
+        '--context',
+        help='Additional context for the LLM'
+    )
     preview_parser.set_defaults(func=cmd_preview)
+    
+    # Apply labels command
+    labels_parser = subparsers.add_parser(
+        'apply-labels',
+        help='Apply labels to emails based on content'
+    )
+    labels_parser.add_argument(
+        '-n', '--max-emails',
+        type=int,
+        default=20,
+        help='Maximum number of emails to label (default: 20)'
+    )
+    labels_parser.add_argument(
+        '--all',
+        dest='unread_only',
+        action='store_false',
+        help='Label all emails, not just unread'
+    )
+    labels_parser.add_argument(
+        '-q', '--query',
+        help='Gmail search query'
+    )
+    labels_parser.add_argument(
+        '--rules',
+        help='Custom rules for label suggestion'
+    )
+    labels_parser.set_defaults(func=cmd_apply_labels)
     
     # Test LLM command
     test_parser = subparsers.add_parser(
         'test-llm',
-        help='Test LLM connection and availability'
+        help='Test LLM connection'
     )
     test_parser.add_argument(
-        '--test-analysis',
+        '--test-generation',
         action='store_true',
-        help='Run a test email analysis'
+        help='Test draft generation'
     )
     test_parser.set_defaults(func=cmd_test_llm)
     
-    # Labels command
-    labels_parser = subparsers.add_parser(
+    # List labels command
+    list_labels_parser = subparsers.add_parser(
         'labels',
-        help='List Gmail labels'
+        help='List all Gmail labels'
     )
-    labels_parser.add_argument(
-        '--show-system',
+    list_labels_parser.add_argument(
+        '--show-all',
         action='store_true',
-        help='Show system labels (INBOX, SPAM, etc.)'
+        help='Show system labels too'
     )
-    labels_parser.set_defaults(func=cmd_labels)
+    list_labels_parser.set_defaults(func=cmd_labels)
+    
+    # Whoami command
+    whoami_parser = subparsers.add_parser(
+        'whoami',
+        help='Show current authenticated Gmail account'
+    )
+    whoami_parser.set_defaults(func=cmd_whoami)
     
     args = parser.parse_args()
     
@@ -334,4 +439,3 @@ def main() -> int:
 
 if __name__ == '__main__':
     sys.exit(main())
-

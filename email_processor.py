@@ -1,4 +1,4 @@
-"""Email processing and organization logic."""
+"""Email processing for draft generation and label management."""
 
 import logging
 from typing import Dict, List, Any, Optional
@@ -11,10 +11,13 @@ logger = logging.getLogger(__name__)
 
 
 class EmailProcessor:
-    """Process and organize emails using LLM analysis."""
+    """Process emails to generate drafts and apply labels."""
     
-    def __init__(self, gmail_client: Optional[GmailClient] = None, 
-                 llm_client: Optional[LLMClient] = None):
+    def __init__(
+        self,
+        gmail_client: Optional[GmailClient] = None,
+        llm_client: Optional[LLMClient] = None
+    ):
         """
         Initialize email processor.
         
@@ -43,11 +46,9 @@ class EmailProcessor:
         Returns:
             Label ID or None if creation fails
         """
-        # Check cache first
         if label_name in self.label_cache:
             return self.label_cache[label_name]
         
-        # Create new label
         label_id = self.gmail.create_label(label_name)
         if label_id:
             self.label_cache[label_name] = label_id
@@ -55,95 +56,139 @@ class EmailProcessor:
         
         return None
     
-    def process_email(self, message: Dict[str, Any], 
-                     apply_labels: bool = True,
-                     mark_read: bool = False) -> Dict[str, Any]:
+    def generate_draft_for_email(
+        self,
+        message: Dict[str, Any],
+        prompt: str,
+        apply_labels: bool = True,
+        context: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
-        Process a single email: analyze and optionally apply labels.
+        Generate a draft response for an email.
         
         Args:
             message: Raw Gmail message object
-            apply_labels: Whether to apply suggested labels to the email
-            mark_read: Whether to mark the email as read after processing
+            prompt: Custom prompt for draft generation
+            apply_labels: Whether to apply suggested labels
+            context: Optional additional context for LLM
             
         Returns:
             Dictionary with processing results
         """
-        # Parse email
         parsed_email = self.gmail.parse_message(message)
-        logger.info(f"Processing email: {parsed_email['subject'][:50]}")
+        logger.info(f"Generating draft for: {parsed_email['subject'][:50]}")
         
-        # Analyze with LLM
-        analysis = self.llm.analyze_email(parsed_email)
+        # Generate draft using LLM
+        draft_result = self.llm.generate_draft(parsed_email, prompt, context)
+        
+        # Create draft in Gmail
+        draft_id = self.gmail.create_draft(
+            message_id=parsed_email['id'],
+            draft_body=draft_result['draft_body'],
+            subject=draft_result.get('suggested_subject')
+        )
         
         result = {
             'email_id': parsed_email['id'],
             'subject': parsed_email['subject'],
             'from': parsed_email['from'],
-            'analysis': analysis,
+            'draft_id': draft_id,
+            'draft_created': draft_id is not None,
             'labels_applied': []
         }
         
-        if apply_labels:
-            # Prepare label names (category + tags + priority)
-            label_names = []
-            
-            # Add category label
-            if analysis.get('category'):
-                label_names.append(f"AI/{analysis['category']}")
-            
-            # Add priority label
-            if analysis.get('priority'):
-                priority = analysis['priority'].capitalize()
-                label_names.append(f"AI/Priority/{priority}")
-            
-            # Add tag labels
-            for tag in analysis.get('tags', []):
-                label_names.append(f"AI/Tag/{tag}")
-            
-            # Get or create label IDs
+        # Apply suggested labels
+        if apply_labels and draft_result.get('labels'):
             label_ids = []
-            for label_name in label_names:
+            for label_name in draft_result['labels']:
                 label_id = self._get_or_create_label(label_name)
                 if label_id:
                     label_ids.append(label_id)
             
-            # Apply labels to email
             if label_ids:
                 success = self.gmail.add_labels(parsed_email['id'], label_ids)
                 if success:
-                    result['labels_applied'] = label_names
-                    logger.info(f"Applied labels to email: {label_names}")
-        
-        # Mark as read if requested
-        if mark_read:
-            self.gmail.mark_as_read(parsed_email['id'])
-            result['marked_read'] = True
+                    result['labels_applied'] = draft_result['labels']
         
         return result
     
-    def process_batch(self, max_emails: Optional[int] = None,
-                     unread_only: bool = True,
-                     apply_labels: bool = True,
-                     mark_read: bool = False) -> List[Dict[str, Any]]:
+    def apply_labels_to_emails(
+        self,
+        messages: List[Dict[str, Any]],
+        custom_rules: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
         """
-        Process a batch of emails.
+        Apply labels to emails based on LLM suggestions.
         
         Args:
-            max_emails: Maximum number of emails to process (uses config default if None)
+            messages: List of raw Gmail message objects
+            custom_rules: Optional custom rules for label suggestion
+            
+        Returns:
+            List of processing results
+        """
+        results = []
+        
+        for message in messages:
+            try:
+                parsed_email = self.gmail.parse_message(message)
+                logger.info(f"Processing labels for: {parsed_email['subject'][:50]}")
+                
+                # Get label suggestions
+                suggested_labels = self.llm.suggest_labels(parsed_email, custom_rules)
+                
+                # Apply labels
+                label_ids = []
+                for label_name in suggested_labels:
+                    label_id = self._get_or_create_label(label_name)
+                    if label_id:
+                        label_ids.append(label_id)
+                
+                success = False
+                if label_ids:
+                    success = self.gmail.add_labels(parsed_email['id'], label_ids)
+                
+                results.append({
+                    'email_id': parsed_email['id'],
+                    'subject': parsed_email['subject'],
+                    'from': parsed_email['from'],
+                    'labels_applied': suggested_labels if success else [],
+                    'success': success
+                })
+                
+            except Exception as e:
+                logger.error(f"Failed to process message {message.get('id')}: {e}")
+                results.append({
+                    'email_id': message.get('id'),
+                    'error': str(e)
+                })
+        
+        return results
+    
+    def batch_generate_drafts(
+        self,
+        max_emails: Optional[int] = None,
+        prompt: str = "Generate a professional response",
+        unread_only: bool = True,
+        apply_labels: bool = True,
+        query: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        Generate drafts for multiple emails.
+        
+        Args:
+            max_emails: Maximum number of emails to process
+            prompt: Custom prompt for draft generation
             unread_only: Only process unread emails
             apply_labels: Whether to apply suggested labels
-            mark_read: Whether to mark emails as read after processing
+            query: Additional Gmail search query
             
         Returns:
             List of processing results
         """
         max_emails = max_emails or settings.max_emails_per_run
         
-        logger.info(
-            f"Starting batch processing: max={max_emails}, "
-            f"unread_only={unread_only}, apply_labels={apply_labels}"
-        )
+        logger.info(f"Starting batch draft generation: max={max_emails}, prompt='{prompt[:50]}'")
         
         # Check LLM availability
         if not self.llm.check_availability():
@@ -153,7 +198,8 @@ class EmailProcessor:
         # Fetch messages
         messages = self.gmail.get_messages(
             max_results=max_emails,
-            unread_only=unread_only
+            unread_only=unread_only,
+            query=query
         )
         
         if not messages:
@@ -165,10 +211,10 @@ class EmailProcessor:
         for i, message in enumerate(messages, 1):
             try:
                 logger.info(f"Processing message {i}/{len(messages)}")
-                result = self.process_email(
+                result = self.generate_draft_for_email(
                     message,
-                    apply_labels=apply_labels,
-                    mark_read=mark_read
+                    prompt=prompt,
+                    apply_labels=apply_labels
                 )
                 results.append(result)
             except Exception as e:
@@ -178,73 +224,35 @@ class EmailProcessor:
                     'error': str(e)
                 })
         
-        logger.info(f"Batch processing complete: {len(results)} emails processed")
+        logger.info(f"Batch processing complete: {len(results)} drafts generated")
         return results
     
-    def get_processing_summary(self, results: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def preview_draft(
+        self,
+        message: Dict[str, Any],
+        prompt: str,
+        context: Optional[str] = None
+    ) -> None:
         """
-        Generate summary statistics from processing results.
-        
-        Args:
-            results: List of processing results from process_batch
-            
-        Returns:
-            Summary dictionary with statistics
-        """
-        total = len(results)
-        successful = len([r for r in results if 'error' not in r])
-        errors = total - successful
-        
-        # Count by category
-        categories: Dict[str, int] = {}
-        priorities: Dict[str, int] = {}
-        all_tags: List[str] = []
-        
-        for result in results:
-            if 'analysis' in result:
-                analysis = result['analysis']
-                
-                category = analysis.get('category', 'Unknown')
-                categories[category] = categories.get(category, 0) + 1
-                
-                priority = analysis.get('priority', 'unknown')
-                priorities[priority] = priorities.get(priority, 0) + 1
-                
-                all_tags.extend(analysis.get('tags', []))
-        
-        # Count tag frequency
-        tag_counts: Dict[str, int] = {}
-        for tag in all_tags:
-            tag_counts[tag] = tag_counts.get(tag, 0) + 1
-        
-        return {
-            'total_processed': total,
-            'successful': successful,
-            'errors': errors,
-            'categories': categories,
-            'priorities': priorities,
-            'top_tags': sorted(tag_counts.items(), key=lambda x: x[1], reverse=True)[:10]
-        }
-    
-    def preview_email_analysis(self, message: Dict[str, Any]) -> None:
-        """
-        Preview email analysis without applying changes.
+        Preview what a draft would look like without creating it.
         
         Args:
             message: Raw Gmail message object
+            prompt: Custom prompt for draft generation
+            context: Optional additional context
         """
         parsed_email = self.gmail.parse_message(message)
-        analysis = self.llm.analyze_email(parsed_email)
+        draft_result = self.llm.generate_draft(parsed_email, prompt, context)
         
         print("\n" + "="*80)
+        print(f"Original Email:")
         print(f"Subject: {parsed_email['subject']}")
         print(f"From: {parsed_email['from']}")
-        print(f"Date: {parsed_email['date']}")
         print("-"*80)
-        print(f"Category: {analysis['category']}")
-        print(f"Priority: {analysis['priority']}")
-        print(f"Tags: {', '.join(analysis['tags'])}")
-        print(f"\nSummary: {analysis['summary']}")
-        print(f"\nReasoning: {analysis['reasoning']}")
+        print(f"\nDraft Response:")
+        print(f"Subject: {draft_result.get('suggested_subject', 'N/A')}")
+        print(f"\n{draft_result['draft_body']}")
+        print("-"*80)
+        print(f"Suggested Labels: {', '.join(draft_result.get('labels', []))}")
+        print(f"Reasoning: {draft_result.get('reasoning', 'N/A')}")
         print("="*80 + "\n")
-

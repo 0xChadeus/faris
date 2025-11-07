@@ -68,12 +68,12 @@ if command -v ollama &> /dev/null; then
     echo "Checking Ollama models..."
     ollama list
     echo
-    echo "If you don't see llama2 or mistral, run:"
-    echo "  ollama pull llama2"
+    echo "If you don't see deepseek-r1:14b, run:"
+    echo "  ollama pull deepseek-r1:14b"
 else
     echo "⚠ Warning: Ollama not found"
     echo "  Please install Ollama from https://ollama.ai/"
-    echo "  Then run: ollama pull llama2"
+    echo "  Then run: ollama pull deepseek-r1:14b"
 fi
 echo
 

@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     
     # Ollama Configuration
     ollama_host: str = "http://localhost:11434"
-    ollama_model: str = "llama2"
+    ollama_model: str = "deepseek-r1:14b"
     
     # Email Processing Configuration
     max_emails_per_run: int = 50

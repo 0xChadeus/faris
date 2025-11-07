@@ -26,7 +26,7 @@ python main.py preview -n 1
 **Expected Output:**
 ```
 Testing connection to Ollama at http://localhost:11434...
-Using model: llama2
+Using model: deepseek-r1:14b
 
 ✅ LLM service is available and working!
 
@@ -176,7 +176,7 @@ python main.py -v process -n 5
 2025-11-04 10:30:00 - __main__ - INFO - Starting email processing...
 2025-11-04 10:30:01 - gmail_client - INFO - Loaded existing credentials
 2025-11-04 10:30:02 - gmail_client - INFO - Gmail service initialized
-2025-11-04 10:30:03 - llm_client - INFO - Initialized LLM client with model 'llama2'
+2025-11-04 10:30:03 - llm_client - INFO - Initialized LLM client with model 'deepseek-r1:14b'
 2025-11-04 10:30:04 - email_processor - DEBUG - Processing email 1/5...
 [... detailed logs ...]
 ```
@@ -221,9 +221,9 @@ Test different LLM models:
 
 ```bash
 # Test with different models
+OLLAMA_MODEL=deepseek-r1:14b python main.py preview -n 3
 OLLAMA_MODEL=llama2 python main.py preview -n 3
 OLLAMA_MODEL=mistral python main.py preview -n 3
-OLLAMA_MODEL=llama2:13b python main.py preview -n 3
 ```
 
 ## Real-World Scenarios
@@ -446,13 +446,13 @@ python llm_client.py
 # List available models
 ollama list
 
-# Pull specific version
-ollama pull llama2:7b
-ollama pull llama2:13b
+# Pull specific models
+ollama pull deepseek-r1:14b
+ollama pull llama2
 ollama pull mistral
 
 # Test different models
-for model in llama2 mistral; do
+for model in deepseek-r1:14b llama2 mistral; do
     echo "Testing $model..."
     OLLAMA_MODEL=$model python main.py test-llm --test-analysis
 done
